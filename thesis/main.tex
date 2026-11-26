@@ -1,0 +1,986 @@
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% thesis.tex
+%% Sample main document using uethesis.cls
+%% Author : Iftikhar Ahmed %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\documentclass{uethesis}
+
+
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{amssymb}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% Set Thesis Information
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\renewcommand{\thesistitle}{Real-Time Cybersecurity Threat Detection in Telecommunications Using Machine Learning}
+\renewcommand{\thesisauthor}{Rohit Bhartani}
+\renewcommand{\matriculation}{[Matriculation Number]}
+\renewcommand{\firstsupervisor}{[First Supervisor Name]}
+\renewcommand{\secondsupervisor}{[Second Supervisor Name]}
+\renewcommand{\submissiondate}{[Submission Date]}
+\renewcommand{\department}{[Department]}
+\renewcommand{\major}{[Major / Programme]}
+\renewcommand{\degree}{[Degree Name]}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% Define Abstract Content Here
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\renewcommand{\theabstract}{
+Modern telecommunications infrastructure carries most of its control, signalling, and subscriber traffic over ordinary IP networking, which means it inherits the same exposure to volumetric floods, reconnaissance scans, and credential-guessing attacks. Signature-based defences can only catch what they already know to look for, so this thesis asks a narrower, testable question: given only flow-level statistics, can a machine-learning classifier tell malicious traffic apart from benign traffic accurately and quickly enough to be useful.
+
+The investigation uses a balanced, nine-class subset of the CIC-IDS2017 benchmark, covering benign traffic and eight attack types. Before any model was trained, the raw data was cleaned of infinite and missing values and checked for duplicate flow records; 5,244 duplicates were found and removed prior to the train/test split. Four supervised classifiers, Decision Tree, Random Forest, Support Vector Machine, and Logistic Regression, were trained and compared on a stratified hold-out set, then re-checked with five-fold stratified cross-validation. Per-flow inference latency was measured directly. An Isolation Forest trained only on benign flows was evaluated separately as a label-free anomaly detector.
+
+Random Forest came out ahead on every axis that matters for deployment: 99.66\% hold-out accuracy, a cross-validated macro F1 of 0.9969 $\pm$ 0.0007, a macro-averaged ROC AUC of 0.9999, and a sub-millisecond per-flow inference cost. Decision Tree trailed it only slightly while training and predicting faster still. Support Vector Machine and Logistic Regression were both accurate in absolute terms but SVM in particular carried an inference cost roughly three orders of magnitude higher than the tree-based models, which matters once real-time constraints are taken seriously. \texttt{Destination Port} dominated both importance analyses by a wide margin. The Isolation Forest recovered attacks with high precision (0.978) but modest recall (0.464).
+
+Taken together, these results argue for tree-based supervised models as the practical choice for near-real-time, telecom-relevant flow classification.
+
+  \noindent \textbf{Keywords:} Network Traffic Analysis, Intrusion Detection, Machine Learning, Anomaly Detection, Telecommunications Security
+}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% Begin Document
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\begin{document}
+
+\makethesistitle
+\frontmatter
+\authordeclaration
+\clearpage
+\printabstract
+\clearpage
+\tableofcontents
+\clearpage
+\listoftables
+\clearpage
+\listoffigures
+\clearpage
+
+\chapter*{List of Abbreviations}
+\addcontentsline{toc}{chapter}{List of Abbreviations}
+\begin{table}[h!]
+\centering
+\begin{tabular}{ll}
+\textbf{Abbreviation} & \textbf{Meaning} \\
+\midrule
+AUC & Area Under the (ROC) Curve \\
+CV & Cross-Validation \\
+DDoS & Distributed Denial-of-Service \\
+DoS & Denial-of-Service \\
+FN & False Negative \\
+FP & False Positive \\
+FTP & File Transfer Protocol \\
+GDPR & General Data Protection Regulation \\
+GTP & GPRS Tunnelling Protocol \\
+IAT & Inter-Arrival Time \\
+IDS & Intrusion Detection System \\
+IMS & IP Multimedia Subsystem \\
+IP & Internet Protocol \\
+ML & Machine Learning \\
+OSS/BSS & Operations Support Systems / Business Support Systems \\
+RAN & Radio Access Network \\
+ROC & Receiver Operating Characteristic \\
+SS7 & Signalling System No.\ 7 \\
+SSH & Secure Shell \\
+SVM & Support Vector Machine \\
+TCP & Transmission Control Protocol \\
+TP & True Positive \\
+\end{tabular}
+\end{table}
+\clearpage
+
+\mainmatter
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% Chapter 1: Introduction
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\chapter{Introduction}
+
+\section{Background}
+A telecom operator's network no longer looks like a closed, purpose-built system. Backhaul links, IP Multimedia Subsystem traffic, operations and business support systems, and increasingly the radio access network itself all ride on standard IP infrastructure, for good practical reasons: it is cheaper, more flexible, and easier to instrument than bespoke telecom protocols. The cost of that convenience is that telecom networks now face the same broad categories of network-layer attack that have targeted enterprise and campus networks for two decades, denial-of-service floods, port scanning, and credential brute-forcing among them. A signature-based intrusion detection system can only flag what it has already been told to look for; it is blind, by construction, to new variants of an attack family it has not yet catalogued. That blind spot is what has pushed so much research toward machine learning, where a classifier learns statistical regularities in traffic directly from data rather than from a hand-maintained rule set, and can in principle catch a variant it has never explicitly been shown. As both traffic volume and attacker sophistication keep climbing, being able to make the normal-versus-malicious call quickly, cheaply, and with some quantifiable confidence is arguably as important now as being able to make it accurately at all.
+
+\section{Motivation}
+The practical cost of getting this wrong is not abstract. A telecom operator that under-detects malicious traffic risks service disruption, subscriber data exposure, and regulatory consequences under frameworks such as the GDPR; an operator that over-detects, flagging legitimate traffic as an attack, risks throttling or blocking paying subscribers and eroding trust in the network. Machine learning is attractive here because it can, in principle, generalise beyond the fixed rule sets that signature-based systems depend on, but the intrusion-detection literature rarely asks whether a proposed classifier is fast enough to be deployed inline, or whether its evaluation pipeline is free of the kind of data-quality problems, duplicate flow records chief among them, that can make an accuracy figure look better than it really is. This thesis is motivated by closing that specific, practical gap: building and evaluating a flow-based classifier under conditions that mirror what an operator would actually need, correctness, speed, and a defensible evaluation methodology, rather than accuracy on a static benchmark alone.
+
+\section{Problem Statement}
+Two problems, one practical and one methodological, shaped how this thesis was carried out. The practical problem is that most published intrusion-detection work reports classification accuracy and stops there, without asking whether the resulting model could keep up with a live traffic feed; a 99\%-accurate classifier that takes ten milliseconds to score a flow is not obviously more useful than a 97\%-accurate one that takes ten microseconds, yet the two are rarely compared on that axis. The methodological problem is subtler: a purely supervised classifier can only recognise attack types it was shown labelled examples of, an uncomfortable assumption where genuinely new attack variants appear faster than anyone can label them, so a serious evaluation should also ask what happens without labels at all. Underneath both sits a third, more mundane risk treated here just as seriously: intrusion-detection benchmarks built from real captures are not immune to data-quality problems of their own, duplicate flow records being the clearest example, and a pipeline that does not check for these can report numbers that look excellent and mean very little.
+
+\section{Research Objectives}
+This thesis aims to:
+\begin{enumerate}
+    \item Identify which network traffic (flow-level) features are most useful for distinguishing normal from malicious activity, cross-checked with both impurity-based and permutation-based importance.
+    \item Compare the classification performance of Random Forest, Support Vector Machine, Decision Tree, and Logistic Regression on a balanced, multi-class intrusion detection task, validated with stratified cross-validation and ROC analysis.
+    \item Quantify the per-flow inference latency of each model, at a fixed batch size and across a range of batch sizes, to assess feasibility for real-time or near-real-time deployment.
+    \item Evaluate an unsupervised anomaly detection approach (Isolation Forest) as a complement to supervised classification, and compare its detection behaviour against a supervised baseline.
+    \item Identify and document practical challenges that arise when applying these methods to telecom-relevant network security, including dataset scope, feature reliability, data-quality issues, and the risk of overfitting.
+\end{enumerate}
+
+\section{Research Questions}
+This research is guided by the following questions:
+\begin{enumerate}
+    \item How can network traffic features be used to distinguish between normal and malicious activities?
+    \item Which machine learning algorithms provide the best performance for cyber attack detection?
+    \item How effectively can anomalies be detected in real-time or near real-time environments?
+    \item What challenges arise when applying machine learning to telecom network security?
+\end{enumerate}
+
+\section{Contributions}
+Four things in this thesis go beyond simply running four classifiers on a public dataset. First, the preprocessing pipeline explicitly finds and removes duplicate flow records \emph{before} the train/test split, rather than treating deduplication as an afterthought, closing a leakage path common enough in CIC-IDS2017 pipelines to be worth naming as a contribution rather than a footnote. Second, every model's hold-out result is cross-checked with five-fold stratified cross-validation, so the reported numbers are backed by a distribution rather than a single split. Third, per-flow inference latency is measured directly, at a realistic batch size and swept from one to several thousand, turning the real-time question into an actual number rather than an assumption. Fourth, feature importance is computed two independent ways and cross-checked against a train-test gap and a learning curve, so a claim like ``this feature matters'' is backed by more than one line of evidence. The thesis is also explicit about where CIC-IDS2017 stops being a good stand-in for telecom-core traffic, rather than letting that gap go unstated.
+
+\section{Scope and Delimitations}
+\label{sec:scope}
+This thesis is bounded on purpose. It works with flow-level, multi-class detection on a balanced subset of one public benchmark, using four classical supervised algorithms and one classical unsupervised algorithm; it does not implement deep-learning architectures, does not inspect packet payloads, and does not attempt to model concept drift or attacks fundamentally unlike anything in CIC-IDS2017. The latency figures reported cover model inference on already-computed flow features only; they exclude the cost of capturing packets and computing those features in the first place, a cost a live deployment would still have to pay. CIC-IDS2017 itself is an enterprise Local Area Network (LAN)-style capture, not a telecom-core one, and is used here as an explicit stand-in for general IP-layer traffic, a substitution discussed at length in Chapter~\ref{chap:conc}. These boundaries are what make the study's conclusions checkable; where they leave gaps, Section~\ref{sec:future_works} tries to say so plainly rather than by omission.
+
+\section{Research Gap}
+Chapter~\ref{chap:lit} reviews the relevant literature in detail, but the shape of the gap motivating this thesis can be stated plainly here. Published intrusion-detection studies tend to do one of two things: report strong classification accuracy on a static train/test split, or examine a single methodological concern, data leakage, class imbalance, or real-time feasibility, in isolation from the others. What is comparatively rare is a single study that combines a leakage-controlled preprocessing pipeline, a cross-validated multi-class comparison, an explicit real-time latency benchmark, and a supervised-versus-unsupervised comparison, all on the same data and under the same conditions, while being explicit about where the benchmark used stops being a good stand-in for telecom-specific traffic. That combination is what this thesis attempts, and Chapter~\ref{chap:lit} sets out the specific prior work each element responds to.
+
+\section{Thesis Organization}
+The remainder of the thesis runs as follows. Chapter~\ref{chap:background} lays out the threat landscape this thesis draws its attack classes from, how flow-based traffic representation works, the supervised and unsupervised methods used, and the evaluation concepts, cross-validation and data leakage chief among them, that the analysis leans on. Chapter~\ref{chap:lit} reviews the relevant literature and states the gap this thesis is trying to close. Chapter~\ref{chap:method} walks through the methodology in the order it was carried out: data collection, leakage-controlled cleaning, model configuration, cross-validation, and evaluation. Chapter~\ref{chap:res} presents results organised around the four research questions, followed by a synthesis and comparison with prior work. Chapter~\ref{chap:conc} concludes, discusses limitations, deployment and ethical considerations, and future work. Appendix~\ref{app:supp} holds the complete 78-feature list and per-class performance tables for the three models not given full tables in the main text.
+
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% Chapter 2: Background
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\chapter{Background} \label{chap:background}
+
+\section{The Telecommunications Threat Landscape}
+Nine traffic classes from CIC-IDS2017 are used throughout this thesis: benign traffic and eight attack types. What follows is a short account of each, focused on the flow-level footprint each tends to leave, since that footprint is what Section~\ref{sec:flow-representation} argues a classifier can learn from.
+
+\subsection{Volumetric and Protocol Denial-of-Service}
+DDoS, DoS Hulk, and DoS GoldenEye share a goal, exhausting a target's bandwidth or connection capacity, without sharing a mechanism. DDoS traffic shows up as a high packet and byte rate with short gaps between packets, often from many flows at once. DoS Hulk floods a web server with HTTP requests carrying randomised parameters to defeat request caching, driving up server-side processing cost per request. DoS GoldenEye instead tries to keep as many concurrent HTTP connections open as possible, starving the server's connection pool. Despite the different mechanisms, all three stand out on rate and volume statistics relative to ordinary traffic.
+
+\subsection{Low-Rate and Slow Denial-of-Service}
+DoS Slowloris and DoS Slowhttptest take the opposite approach: use as little bandwidth as possible while tying up a server resource. Slowloris opens many connections and drips out partial HTTP headers just fast enough to avoid a timeout, occupying worker threads without ever finishing a request; Slowhttptest generalises the same idea to slow message bodies and reads. Because these attacks are designed to look unremarkable, their flow statistics sit closer to benign traffic than the volumetric attacks do, a similarity that would be expected to lower recall for both classes relative to the volumetric attacks, examined empirically in Section~\ref{sec:rq2}.
+
+\subsection{Reconnaissance}
+PortScan traffic probes a range of ports on a target host, usually with little to no payload, looking for services worth attacking later. Because a scan touches many ports in quick succession with minimal data per connection, \texttt{Destination Port} and packet-count features correlate strongly with this class, consistent with the importance analysis in Section~\ref{sec:feature_importance}.
+
+\subsection{Credential Brute-Forcing}
+FTP-Patator and SSH-Patator automate credential guessing against FTP and SSH respectively, using the Patator tool. Every attempt follows essentially the same handshake, so the resulting flows are structurally similar in size and timing, comparatively easy for a classifier to pick up, and both end up among the most reliably detected classes in this thesis's results.
+
+\subsection{Benign Traffic}
+BENIGN covers ordinary use, browsing, file transfer, interactive sessions, captured under realistic conditions rather than synthesised. Its variety is what makes the problem hard: a classifier must draw a boundary around this diverse region tight enough to exclude attack traffic that looks similar on the surface, the low-rate DoS classes above being the obvious example.
+
+\section{Flow-Based Traffic Representation}
+\label{sec:flow-representation}
+Instead of looking at packet payloads, this thesis works entirely with \emph{flow-level} statistics, numeric summaries of a sequence of packets sharing the same source, destination, port, and protocol. CICFlowMeter, the tool used to produce CIC-IDS2017's features, computes dozens of these per flow: packet and byte counts, inter-arrival timing in both directions, packet-length statistics, TCP flag counts, and advertised window sizes, among others. Grouped loosely, they fall into volume, rate, timing, size-distribution, and flag or window features. The appeal is practical as much as technical: it is compact, works the same way regardless of protocol, and never requires looking inside a packet, which matters both for throughput and for the privacy considerations in Section~\ref{sec:ethics}.
+
+\section{Supervised Classification for Intrusion Detection}
+Four supervised classifiers appear throughout this thesis, chosen to span a reasonable range of complexity and interpretability rather than to chase the single highest accuracy figure.
+
+\subsection{Decision Tree}
+At each node, a Decision Tree picks the feature and threshold that best separates the classes present, typically judged by an impurity measure such as the Gini index, $\mathrm{Gini} = 1 - \sum_{c=1}^{C} p_c^2$ for class proportions $p_c$ at that node \citep{breiman1984cart}. An equally common alternative, entropy, $-\sum_c p_c \log_2 p_c$, tends to pick nearly the same splits in practice; Gini was used here mainly because it is the scikit-learn default and is slightly cheaper to compute, not because of any expected accuracy difference between the two. The tree keeps splitting node by node until every leaf is pure, or until some stopping rule intervenes, and with no depth limit or minimum leaf size imposed, both left at their defaults in this thesis, a tree of this kind can carve out a boundary so specific to the training data that it stops generalising to anything else. It is easy to read and easy to explain, one can trace a single prediction back through a short chain of feature comparisons, which is a real advantage, but left unconstrained it can fit its training data almost exactly, a tendency the train-test gap analysis in Section~\ref{sec:overfitting-method} is specifically designed to catch.
+
+\subsection{Random Forest}
+A Random Forest trains many such trees, each on a bootstrapped sample of the data and a randomly restricted subset of features at every split, and combines their votes \citep{breiman2001randomforests}. The intuition for why this helps is a variance argument rather than a bias one: a single deep tree already has close to the lowest achievable bias for this kind of problem, but its predictions vary a great deal depending on exactly which training rows it happened to see. Averaging $B$ trees whose errors are only partially correlated with each other, correlation coefficient $\rho$, shrinks the ensemble's prediction variance toward $\rho\sigma^2$ rather than the single-tree variance $\sigma^2$, and the random feature subsampling at each split is specifically what keeps $\rho$ low by forcing different trees to rely on different features. A hundred such trees, the setting used throughout this thesis, is enough for that averaging effect to largely saturate; doubling it further tends to buy very little extra accuracy for a real increase in training and inference cost. As a side effect of how it is built, a Random Forest also produces a usable, model-native ranking of feature importance based on how much each feature reduces impurity across the whole forest, used directly in Section~\ref{sec:feature_importance}, though Section~\ref{sec:importance-method} explains why that particular ranking should not be trusted blindly.
+
+\subsection{Support Vector Machine}
+An SVM looks for the hyperplane that separates classes with the widest possible margin between the two nearest points of opposing classes, the support vectors that give the method its name, rather than merely any hyperplane that happens to separate them \citep{cortes1995svm}. Where classes are not linearly separable, which is the ordinary case for real network traffic, the optimisation allows some points to fall on the wrong side of the margin, controlled by a penalty parameter $C$ that trades off margin width against how many such violations are tolerated. The kernel trick lets the same margin-maximisation machinery operate as though the data had first been mapped into a much higher-dimensional space, without ever computing that mapping explicitly, only the pairwise similarities (the kernel function) between points are needed. The radial basis function kernel, $K(x_i, x_j) = \exp(-\gamma \lVert x_i - x_j \rVert^2)$, is a common choice for data of this kind, with the bandwidth parameter $\gamma$ typically left at a data-dependent default rather than tuned by hand when the goal is a representative baseline rather than a fully optimised model. The specific configuration used in this thesis is given in Table~\ref{tab:hyperparams}. That flexibility is also precisely where the cost comes from: unlike a tree's single pass down a fixed set of thresholds, classifying a new point with a kernel SVM means comparing it against a stored subset of the training data, and as Section~\ref{sec:rq3} shows, that comparison cost adds up to a real difference in inference time relative to the tree-based models.
+
+\subsection{Logistic Regression}
+Logistic Regression models the log-odds of each class as a linear function of the input features, passed through a sigmoid link so the output can be read as a probability, $P(y=1 \mid x) = 1 / (1 + e^{-(w^\top x + b)})$ for the two-class case, generalised to the multi-class setting here via a softmax over all nine classes. Because the decision boundary it can express is linear in the input features (or in whatever features are handed to it), it cannot, on its own, separate two classes whose true boundary curves through feature space, a limitation neither the tree-based models nor the kernel SVM share. It is included here less as a competitor to the other three and more as a cheap, transparent baseline, one of the four algorithms compared but not one of the three the original research proposal named, useful precisely because it shows what a much simpler, strictly linear model can and cannot do on the same data.
+
+\section{Unsupervised Anomaly Detection}
+Every supervised classifier above is limited to recognising attack types it saw labelled examples of during training. Unsupervised anomaly detection sidesteps that limitation by learning what \emph{normal} looks like and flagging anything that deviates from it, with no attack labels required at all. Isolation Forest does this by building an ensemble of trees that split the feature space at random, at a randomly chosen feature and threshold each time, and scoring each point by how few splits it took to isolate it from the rest of the data \citep{liu2008isolationforest}. The reasoning is a path-length argument: an ordinary point in a dense region needs many random splits before ending up alone in its own leaf, while an unusual point needs only a few, so a point's average path length across the forest, normalised against the expected path length for that sample size, $c(n) \approx 2\ln(n-1) - 2(n-1)/n$, becomes an anomaly score with no distance metric or density estimate required. That property is exactly what makes it a useful complement to the supervised models here, one that does not need to have seen an attack before to have a chance at flagging it, at the cost, as Section~\ref{sec:rq4} shows, of being a cruder detector than a supervised model that already knows what it is looking for.
+
+\section{Data Preprocessing for Machine Learning}
+\label{sec:preprocessing}
+Three preprocessing decisions shape everything downstream. The first is class balance: a raw capture is overwhelmingly benign, and training on that proportion teaches a model that predicting ``benign'' is almost always a safe bet, not the behaviour anyone wants; stratified undersampling to a common class size, used throughout, avoids that without inventing synthetic data. The second is feature scale: models that rely on distance or gradients, SVM and Logistic Regression here, are thrown off by features on wildly different numeric scales, a byte count next to a binary flag, so those two are trained on standardised features while the scale-invariant tree-based models use raw values. The third is validity: flow-level rate features can come out as infinite when flow duration is zero, an artefact of computation rather than a real event, and these must be found and removed before training, not left to corrupt a distance calculation or split decision later.
+
+\section{Bias-Variance Considerations and Model Selection}
+\label{sec:bias-variance}
+The four models sit at different points on the bias-variance spectrum, which predicts a fair amount of what shows up in Chapter~\ref{chap:res} before the numbers are run. Logistic Regression, being linear, has high bias and low variance: unlikely to overfit, but possibly unable to represent a non-linear boundary. A single unconstrained Decision Tree sits at the other extreme, low bias, high variance, capable of fitting training data almost perfectly, visible directly in its train-test gap in Section~\ref{sec:rq4}. Random Forest's design keeps the tree's low bias while taming variance by averaging many decorrelated trees, and that is roughly what the results show: the highest hold-out accuracy of the four, paired with one of the smaller gaps. SVM with an RBF kernel lands between these poles, its balance set by kernel bandwidth and regularisation, both left at library defaults and flagged as a tuning opportunity in Section~\ref{sec:future_works} rather than explored exhaustively.
+
+\section{Evaluation Concepts}
+\subsection{Metrics}
+Accuracy, the share of flows classified correctly, is reported alongside per-class precision ($\mathrm{TP}/(\mathrm{TP}+\mathrm{FP})$), recall ($\mathrm{TP}/(\mathrm{TP}+\mathrm{FN})$), and F1, their harmonic mean. Precision and recall pull in opposite directions almost by definition: a classifier can push recall toward one by predicting the positive class more liberally, at the direct expense of precision, or push precision toward one by predicting it only when very confident, at the expense of recall, and F1 is simply a way of summarising that trade-off in one number rather than reporting it as two. Because the nine classes end up close to, but not exactly, balanced once cleaning and deduplication are done (Section~\ref{sec:dataset-after-preprocessing}), macro-averaged F1, the unweighted mean of F1 across all nine classes, is reported next to overall accuracy throughout, in preference to a support-weighted average, so that a handful of large classes cannot quietly carry the average while a smaller class underperforms.
+
+\subsection{Cross-Validation}
+Any single train/test split is one draw from many possible splits, and it can look better or worse than the model's real average performance purely by chance, an effect that gets worse the smaller the test set is. Stratified $k$-fold cross-validation addresses this by training on $k-1$ folds and evaluating on the remaining one, $k$ times over, so that every fold serves as the test set exactly once and the result is a distribution, a mean and a standard deviation, rather than a single number that could have come out differently under a different random split. Stratification specifically constrains every fold to keep roughly the same per-class proportions as the full dataset, which matters here because, as Section~\ref{sec:dataset-after-preprocessing} shows, deduplication left the nine classes only approximately balanced rather than perfectly even; an unstratified fold could otherwise under-represent SSH-Patator, the class hit hardest by deduplication, purely by chance. Five-fold stratified cross-validation on the training set is used throughout this thesis as an independent check on the hold-out numbers reported in Chapter~\ref{chap:res}, and it is worth being explicit that it answers a slightly different question than the hold-out split does: cross-validation estimates a model's average accuracy on data drawn from the same training distribution, while the single hold-out test set measures its accuracy on one specific, held-back sample. The two numbers agreeing closely, as Section~\ref{sec:rq2} shows they do here, is itself evidence that neither figure is a fluke of how the data happened to be divided.
+
+\subsection{Receiver Operating Characteristic Analysis}
+Precision, recall, and F1 are all computed at a single decision threshold, the class the model happens to predict as most likely. A Receiver Operating Characteristic (ROC) curve instead traces true-positive rate against false-positive rate as that threshold is swept across its entire range, so a model that separates two classes perfectly traces a curve that hugs the top-left corner, while a model with no real separating power at all traces something close to the diagonal, the line a coin flip would produce. The area under that curve (AUC) condenses the whole curve into one threshold-independent number, and has a second, more concrete reading: it is the probability that the model ranks a randomly chosen positive example above a randomly chosen negative one, which is why an AUC of 0.5 means no better than chance and 1.0 means perfect ranking. For a multi-class problem this thesis computes one-vs-rest ROC curves per class and a macro-average across classes, used in Section~\ref{sec:rq2} to check that the strong headline accuracy is not hiding a fragile, easily-shifted decision boundary for any one class, since AUC, unlike accuracy at a single fixed threshold, cannot be inflated just by the model's default operating point happening to suit the test set.
+
+\subsection{Class Imbalance and Data Leakage}
+\label{sec:imbalance-leakage}
+Imbalance and leakage are easy to conflate but they threaten an evaluation in different ways. Imbalance biases a model, and the metrics used to judge it, toward whichever class has the most examples, and is dealt with here through stratified balancing and macro-averaged metrics. Leakage is more corrosive: it happens when information from the test set has, one way or another, already reached the model during training, most concretely in this thesis through duplicate flow records landing in both partitions. Where imbalance merely skews a metric, leakage invalidates it outright, since the model can be evaluated on data it has effectively already memorised. Section~\ref{sec:dedup} describes exactly how this specific leakage path was found and closed before the split, rather than after it.
+
+\section{Real-Time Detection Constraints}
+\label{sec:realtime-background}
+Flagging an attack after it has already run its course is of limited operational use. A system sitting inline, alerting, throttling, or blocking, must classify a flow within whatever time budget the deployment allows, introducing a latency and throughput dimension accuracy alone says nothing about. A model that is extremely accurate but too slow to keep up with a real flow rate is not obviously more useful than a slightly less accurate one that clears that bar, yet the two are rarely compared this way in the literature. This thesis treats per-flow latency, at a fixed size and across a sweep of batch sizes, as a primary result rather than a footnote.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% Chapter 3: Literature Review
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\chapter{Literature Review}\label{chap:lit}
+
+\section{Benchmark Datasets for Network Intrusion Detection}
+A handful of public benchmarks have carried most of the field's empirical work, and each has aged, or been superseded, in its own way. KDD Cup 1999 and \citet{tavallaee2009nslkdd}'s NSL-KDD refinement of it dominated the field for a long stretch, but both now describe traffic patterns from before modern web and cloud infrastructure existed in anything like its current form. \citet{moustafa2015unswnb15} introduced UNSW-NB15, blending real background traffic with synthetic attacks generated by the IXIA PerfectStorm tool, which broadened the attack diversity available relative to the KDD lineage. \citet{sharafaldin2018cicids} introduced CIC-IDS2017, the dataset this thesis builds on, using five days of genuinely captured background traffic alongside contemporary attack scenarios, all reduced to a 78-feature flow representation via CICFlowMeter. It is widely regarded as closer to modern network conditions than its predecessors, which is why it was chosen here, though, as Section~\ref{sec:cicids-lit} makes clear, it comes with its own documented caveats.
+
+\section{Machine Learning for Network Intrusion Detection}
+\citet{buczak2016survey} survey the field broadly, decision trees, support vector machines, clustering-based anomaly detection, and note a trade-off that recurs across almost every study: accuracy, false-positive rate, and computational cost rarely all improve together. Their survey also makes a point that is easy to state and easy to forget in practice: many of the reported comparisons in this literature are not apples-to-apples, different studies use different feature subsets, different class groupings, and different train/test protocols, which makes an across-paper accuracy ranking considerably less trustworthy than a within-paper one. That observation is part of the motivation for running all four algorithms in this thesis on identically preprocessed data under one protocol, rather than citing each algorithm's best reported figure from a different source. Tree-based ensembles in particular show up again and again as strong performers on flow-based benchmarks, a pattern this survey attributes to their comparative robustness to the kind of noisy, high-cardinality categorical features (port numbers, protocol flags) that network flow data tends to produce, which is a large part of why Random Forest sits at the centre of this thesis's comparison rather than being an incidental choice.
+
+\subsection{Classical Versus Deep Learning Approaches}
+Deep learning, convolutional and recurrent architectures especially, has also been applied to intrusion detection, often with reported accuracy gains over classical methods on specific benchmarks. Those gains typically come with a substantially larger training and inference footprint, which works directly against this thesis's real-time objective (RQ3). Rather than chase a marginal accuracy improvement at unknown latency cost, this thesis deliberately stays within classical supervised and unsupervised methods, where the accuracy-versus-latency trade-off can be measured plainly, and leaves a direct comparison against deep architectures to future work (Section~\ref{sec:future_works}).
+
+\subsection{Real-Time and Streaming Detection}
+\label{sec:rq3-lit}
+Despite how operationally important inference speed is, it is reported surprisingly rarely alongside accuracy; most intrusion-detection papers stop at classification metrics on a static test set and leave real-time feasibility as an implicit assumption rather than a measured claim. Where latency does appear, it is usually a secondary aside rather than something with its own methodology. This thesis closes that gap directly, treating per-flow latency as a primary, explicitly measured result for every model in Chapter~\ref{chap:res}, not an afterthought attached to the accuracy table.
+
+\section{The CIC-IDS2017 Dataset}
+\label{sec:cicids-lit}
+\citet{engelen2021troubleshooting} took a close second look at CIC-IDS2017 and found several data-quality problems: labelling errors, packet duplication and misordering during the original capture, and, most relevant here, that a classifier can reach high accuracy on this dataset using \texttt{Destination Port} almost by itself. The reason is mundane once stated: a large share of the attack flows in the capture happen to target a small, fixed set of ports, so a model can partly learn ``which port was this'' rather than anything that would generalise to malicious behaviour on arbitrary ports. That specific finding shapes how the feature-importance results in Chapter~\ref{chap:res} are read, and it resurfaces directly in the limitations discussed in Chapter~\ref{chap:conc}.
+
+\section{Telecom- and 5G-Specific Intrusion Detection Data}
+Almost all of the widely used intrusion-detection benchmarks, CIC-IDS2017 included, were captured in enterprise-LAN-style testbeds rather than anything resembling a telecom core network. That gap is starting to close: \citet{samarakoon20225gnidd} introduce 5G-NIDD, built from a functioning 5G test network and covering DoS and port-scan attacks over genuine 5G radio and core traffic. Its existence is a useful reminder that CIC-IDS2017, as used in this thesis, stands in for general IP-layer traffic rather than telecom-native traffic specifically, and it is the natural next dataset to validate this thesis's conclusions against.
+
+\section{Reproducibility, Data Leakage, and Real-Time Evaluation Concerns}
+Three concerns recur across the work reviewed above, and each has a direct answer in this thesis's methodology (Chapter~\ref{chap:method}). Reproducibility is the first: plenty of published results do not specify random seeds, exact preprocessing order, or software versions clearly enough to reproduce, which is why Section~\ref{sec:reproducibility} spells all three out explicitly. Data leakage is the second, and \citet{engelen2021troubleshooting}'s findings on CIC-IDS2017 specifically make clear that duplicate and near-duplicate flows are a known risk for this dataset family, not a one-off; this thesis treats removing them before the split, not after, as core methodology rather than a cleanup step. Real-time evaluation is the third, already discussed in Section~\ref{sec:rq3-lit}: inference cost is rarely measured with anything like the rigour applied to accuracy, a gap this thesis closes with an explicit latency benchmark at multiple batch sizes.
+
+\section{Research Gap}
+Put together, the literature reviewed here tends to do one of two things: report strong accuracy on a static split, or discuss one methodological concern, leakage, imbalance, or latency, in isolation from the others. What is comparatively rare is a single study that combines a leakage-controlled pipeline, cross-validated multi-class comparison, an explicit real-time latency benchmark, and a supervised-versus-unsupervised comparison, all on the same data and under the same conditions. That combination is what this thesis attempts, using CIC-IDS2017 under an explicitly telecom-relevant framing, and Chapter~\ref{chap:method} describes exactly how.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% Chapter 4: Methodology
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\chapter{Methodology} \label{chap:method}
+
+\section{Data Collection}
+Flow records were drawn from five daily CIC-IDS2017 captures \citep{sharafaldin2018cicids}: Monday (benign only), Tuesday (FTP-Patator and SSH-Patator), Wednesday (DoS Hulk, DoS GoldenEye, DoS Slowloris, DoS Slowhttptest, and Heartbleed), and Friday (DDoS and PortScan, captured on separate days within the same week). Each capture arrived pre-processed into 78 flow-level features plus a class label via CICFlowMeter. Heartbleed, with only 11 records in this capture, was dropped outright, there simply was not enough data to train or evaluate that class meaningfully.
+
+Figure~\ref{fig:pipeline_diagram} sketches the full pipeline end to end, from raw captures through to evaluation, with the duplicate-removal step highlighted specifically because of where it sits: before the split, not after, which is the ordering decision Section~\ref{sec:dedup} argues is a methodological requirement rather than a matter of convenience.
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=0.68\textwidth]{figures/fig_pipeline_diagram.png}
+    \caption{End-to-end preprocessing and evaluation pipeline used throughout this thesis. Duplicate removal is deliberately placed before the train/test split to prevent data leakage.}
+    \label{fig:pipeline_diagram}
+\end{figure}
+
+\section{Class Balancing}
+Table~\ref{tab:raw_counts} shows just how skewed the raw class sizes are: Monday's benign traffic alone accounts for 529,918 records, while the smallest attack classes sit between roughly 5,500 and 10,300. Training directly on those proportions would reward a model for defaulting to ``benign'' far more than is useful, so each of the nine retained classes was downsampled, without replacement and with a fixed random seed, to 5,000 records, giving a balanced 45,000-record working set. Figure~\ref{fig:raw_class_distribution} shows this same imbalance on a log scale, which makes the gap between the largest and smallest classes easier to read than the raw counts in Table~\ref{tab:raw_counts} alone.
+
+\begin{table}[h!]
+    \centering
+    \caption{Class Sizes in the Raw CIC-IDS2017 Captures Used}
+    \label{tab:raw_counts}
+    \begin{tabular}{lr}
+        \toprule
+        \textbf{Class} & \textbf{Records} \\
+        \midrule
+        BENIGN (Monday)     & 529{,}918 \\
+        DoS Hulk            & 231{,}073 \\
+        PortScan            & 158{,}930 \\
+        DDoS                & 128{,}027 \\
+        DoS GoldenEye       & 10{,}293 \\
+        FTP-Patator         & 7{,}938 \\
+        DoS slowloris       & 5{,}796 \\
+        SSH-Patator         & 5{,}897 \\
+        DoS Slowhttptest    & 5{,}499 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=0.85\textwidth]{figures/fig_raw_class_distribution.png}
+    \caption{Class sizes in the raw CIC-IDS2017 captures used (log scale), before balancing.}
+    \label{fig:raw_class_distribution}
+\end{figure}
+
+\section{Data Cleaning}
+Column headers were stripped of leading whitespace, a small but consistent artefact of how CIC-IDS2017's CSVs are exported. Rate features such as \texttt{Flow Bytes/s} and \texttt{Flow Packets/s} come out as infinite whenever the underlying flow duration is zero; these, along with any remaining missing values, were converted and dropped, taking the working set from 45,000 down to 44,975 records.
+
+\subsection{Duplicate Removal Before Splitting}
+\label{sec:dedup}
+Checking the cleaned data for exact duplicate rows turned up 5,244 of them, a known quirk of how flows get exported for this dataset. These were removed \emph{before} splitting into training and test sets, bringing the working set to 39,731 records. The order here is not a stylistic choice: deduplicating after the split can leave identical copies of the same flow on both sides of it, letting a model be graded, in effect, on data it has already seen, which inflates accuracy without reflecting any real improvement in generalisation. Because this affects whether every later result in Chapter~\ref{chap:res} can be trusted at all, it is treated here as methodology rather than as a minor cleanup detail.
+
+\section{Feature Selection and Encoding}
+All 78 numeric flow features were kept as model inputs (the full list appears in Appendix~\ref{app:supp}, Table~\ref{tab:full_feature_list}); rather than filtering features up front, relevance was assessed afterward using two independent importance methods (Section~\ref{sec:importance-method}), in keeping with how the first research question is framed. The \texttt{Label} column was integer-encoded with scikit-learn's \texttt{LabelEncoder}.
+
+\section{Train/Test Split and Scaling}
+The cleaned, deduplicated, balanced dataset was split 80/20 into training and test sets, stratified on class label with a fixed seed of 42 for reproducibility. Decision Tree and Random Forest trained on the raw feature values, since a tree split does not care about scale. SVM and Logistic Regression trained on a standardised copy instead (zero mean, unit variance), fit on the training data only and then applied to the test set, so that no information about the test set's distribution leaks into the scaling step itself.
+
+\section{Model Development}
+Four supervised classifiers were trained: Decision Tree \citep{breiman1984cart}, Random Forest \citep{breiman2001randomforests}, an RBF-kernel Support Vector Machine \citep{cortes1995svm}, and Logistic Regression, the last added as a fast linear baseline alongside the three named in the original proposal. Table~\ref{tab:hyperparams} lists the hyperparameters that were set explicitly; everything else was left at scikit-learn's defaults, and a random seed of 42 was used wherever one applies.
+
+\begin{table}[h!]
+    \centering
+    \caption{Model Hyperparameters}
+    \label{tab:hyperparams}
+    \begin{tabular}{ll}
+        \toprule
+        \textbf{Model} & \textbf{Key Hyperparameters} \\
+        \midrule
+        Decision Tree           & criterion = Gini, no explicit depth limit \\
+        Random Forest           & n\_estimators = 100, criterion = Gini \\
+        Support Vector Machine  & kernel = RBF, C = 1.0, gamma = scale \\
+        Logistic Regression     & solver = lbfgs, max\_iter = 1000 \\
+        Isolation Forest        & n\_estimators = 200, contamination = auto \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\subsection{Hyperparameter Validation}
+\label{sec:hp-validation}
+Table~\ref{tab:hyperparams}'s settings were not left completely unexamined. A small validation-based search was run for Random Forest, the strongest-performing model, using two-fold stratified cross-validation on the training set only, the held-out test set was not touched at any point in this search, over $n\_estimators \in \{100, 200\}$ and $max\_depth \in \{\text{None}, 20\}$, scored on macro F1. Table~\ref{tab:hp_search} reports the result: the combination already used throughout this thesis, $n\_estimators=100$ with no depth limit, was also the best-scoring combination found, with a cross-validated macro F1 of 0.9969, closely matching the held-out test result in Table~\ref{tab:model_comparison}. This is evidence the default configuration was not left untested by accident, rather than evidence that hyperparameter tuning was explored exhaustively; a wider search, particularly for SVM, is left to future work (Section~\ref{sec:future_works}).
+
+\begin{table}[h!]
+    \centering
+    \caption{Random Forest Hyperparameter Search (Training Set, Two-Fold CV, Macro F1)}
+    \label{tab:hp_search}
+    \begin{tabular}{ccc}
+        \toprule
+        \textbf{n\_estimators} & \textbf{max\_depth} & \textbf{Mean CV Macro F1} \\
+        \midrule
+        100 & None & 0.9969 \\
+        100 & 20   & 0.9968 \\
+        200 & None & 0.9967 \\
+        200 & 20   & 0.9967 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\section{Unsupervised Anomaly Detection}
+Alongside the four supervised models, an Isolation Forest \citep{liu2008isolationforest} was trained on benign flows from the training split only, never shown a single attack label. At test time it was run on the full test set and its normal/anomalous calls compared against the true binary label (benign versus any attack), which is a more honest test of how the method would fare against an attack type it had no labelled examples of in advance.
+
+\section{Cross-Validation Protocol}
+To check the hold-out results were not a fluke of one particular split, all four supervised models were separately run through five-fold stratified cross-validation on the training set, scored on macro F1 (Section~\ref{sec:rq2}). The held-out test set plays no part in this step, which is what makes it a genuinely independent check rather than a restatement of the same result.
+
+\section{Overfitting and Generalisation Checks}
+\label{sec:overfitting-method}
+Very high accuracy can mean two things: the classes really are that separable given these features, or the model has memorised idiosyncrasies of the training set that happen to reappear in the test set. Two checks separate these. The first is a train-test accuracy gap for all four models, comparing accuracy on data trained on against data never seen; a wide gap is a red flag. The second is a learning curve for Random Forest, retraining on progressively larger slices (20\% to 100\%, three-fold CV at each size) and tracking macro F1 on both training and held-out folds; validation performance holding steady or climbing as data grows is evidence against overfitting to a small training set.
+
+\section{Feature Importance Methods}
+\label{sec:importance-method}
+Two importance methods were used rather than one, because the impurity-based importance Random Forest produces natively is known to be biased toward high-cardinality features, and, as noted in Section~\ref{sec:cicids-lit}, has been flagged as a source of overconfident conclusions on CIC-IDS2017. Permutation importance instead measures how much a trained model's accuracy drops when one feature's values are randomly shuffled, repeated five times per feature for a mean and standard deviation; operating on the trained model and held-out data rather than training-time splits, it is less prone to the same bias, at higher computational cost.
+
+\section{Evaluation}
+Accuracy, per-class precision, recall, and F1, and macro-averaged F1 were all computed on the held-out test set. Receiver Operating Characteristic curves and their areas under the curve were computed one-vs-rest per class and macro-averaged, for Random Forest, giving a threshold-independent view of separability to sit alongside the single-threshold metrics above. For the real-time question, each model's \texttt{predict} call was timed over the full test set, averaged over five repeats, and separately swept across batch sizes from a single flow up to the full test set, to see how per-sample cost changes with batching rather than assuming a single number tells the whole story.
+
+\section{Reproducibility}
+\label{sec:reproducibility}
+A single random seed, 42, governs class balancing, the train/test split, model initialisation, and cross-validation fold assignment throughout. The software stack was Python 3.11 with pandas, scikit-learn 1.7, and matplotlib/seaborn for plotting. All experiments were run on [Device Type, e.g., laptop / desktop / cloud instance] with a [CPU Model] processor and [RAM Amount] of memory, running [Operating System and Version]; no GPU acceleration was used, all models were trained on CPU. The canonical input to every modelling step in Chapter~\ref{chap:res} is the cleaned, balanced, deduplicated dataset described above: 39,731 flow records over 78 features, split 80/20 (31,784 train, 7,947 test) with stratification on class label. These details, together with Table~\ref{tab:hyperparams}, should be enough to regenerate every result in Chapter~\ref{chap:res} from scratch.
+
+\section{Implementation}
+Everything was implemented in Python: pandas for data handling, scikit-learn for preprocessing and modelling, matplotlib and seaborn for the figures, matching the tools named in the original research proposal.
+
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% Chapter 5: Results and Discussions
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\chapter{Results and Discussions} \label{chap:res}
+
+\section{Dataset After Preprocessing}
+\label{sec:dataset-after-preprocessing}
+Once balancing, cleaning, and deduplication (Chapter~\ref{chap:method}) were done, the working dataset held 39,731 flow records across the nine classes, split into 31,784 training and 7,947 test records. Figure~\ref{fig:class_distribution_after} and Table~\ref{tab:class_after} show the classes are no longer perfectly even after deduplication, since some had more exact duplicates than others; SSH-Patator lost the largest share, dropping from 5,000 to 2,765, picked back up in Section~\ref{sec:limitations_note}.
+
+\begin{table}[h!]
+    \centering
+    \caption{Class Counts After Cleaning and Duplicate Removal}
+    \label{tab:class_after}
+    \begin{tabular}{lr}
+        \toprule
+        \textbf{Class} & \textbf{Records} \\
+        \midrule
+        DDoS                & 4{,}999 \\
+        DoS GoldenEye       & 4{,}998 \\
+        BENIGN              & 4{,}941 \\
+        PortScan            & 4{,}849 \\
+        DoS Slowhttptest    & 4{,}759 \\
+        DoS slowloris       & 4{,}648 \\
+        DoS Hulk            & 3{,}924 \\
+        FTP-Patator         & 3{,}848 \\
+        SSH-Patator         & 2{,}765 \\
+        \midrule
+        \textbf{Total} & \textbf{39{,}731} \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=0.85\textwidth]{figures/fig_class_distribution_after.png}
+    \caption{Class distribution of the cleaned, deduplicated dataset (39,731 flows).}
+    \label{fig:class_distribution_after}
+\end{figure}
+
+\section{RQ1: Discriminative Traffic Features}
+\label{sec:feature_importance}
+Table~\ref{tab:feature_importance} lists the ten highest-ranked features by Random Forest's built-in, impurity-based importance. \texttt{Destination Port} leads by a wide margin, followed by backward packet rate, flow inter-arrival timing, and packet-length statistics, broadly what Chapter~\ref{chap:background}'s attack descriptions would predict. \texttt{Destination Port}'s lead is worth treating with caution rather than satisfaction: \citet{engelen2021troubleshooting} showed this exact feature can dominate importance rankings on CIC-IDS2017 simply because many attack flows target a handful of fixed ports, which says more about the dataset's construction than about port numbers being inherently diagnostic of malicious intent. Figure~\ref{fig:feature_importance} plots this same ranking, making the size of \texttt{Destination Port}'s lead over the next-highest feature immediately visible.
+
+\begin{table}[h!]
+    \centering
+    \caption{Top 10 Features by Random Forest Impurity-Based Importance}
+    \label{tab:feature_importance}
+    \begin{tabular}{lc}
+        \toprule
+        \textbf{Feature} & \textbf{Importance} \\
+        \midrule
+        Destination Port              & 0.0642 \\
+        Bwd Packets/s                 & 0.0380 \\
+        Flow IAT Mean                 & 0.0314 \\
+        min\_seg\_size\_forward       & 0.0303 \\
+        Flow Packets/s                & 0.0275 \\
+        Fwd Packet Length Max         & 0.0268 \\
+        Bwd Header Length             & 0.0263 \\
+        Max Packet Length             & 0.0252 \\
+        Init\_Win\_bytes\_forward     & 0.0238 \\
+        Total Length of Fwd Packets   & 0.0216 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=0.85\textwidth]{figures/fig_feature_importance.png}
+    \caption{Top 10 features by Random Forest impurity-based importance.}
+    \label{fig:feature_importance}
+\end{figure}
+
+To check this ranking is not simply an artefact of the impurity-based method, permutation importance (Section~\ref{sec:importance-method}) was computed independently on the held-out test set (Table~\ref{tab:permutation_importance}, Figure~\ref{fig:permutation_importance}). If anything, \texttt{Destination Port} looks even more dominant, its mean accuracy decrease more than fifty times larger than the next feature. The two methods disagree on ordering the secondary features, which makes sense since they measure different things, training-time impurity reduction versus test-time predictive contribution, but agree completely on which feature matters most, which is exactly why the caveat in Chapter~\ref{chap:conc} is treated as a serious limitation rather than a passing remark.
+
+\begin{table}[h!]
+    \centering
+    \caption{Top 10 Features by Permutation Importance (Random Forest, Test Set)}
+    \label{tab:permutation_importance}
+    \begin{tabular}{lcc}
+        \toprule
+        \textbf{Feature} & \textbf{Mean Accuracy Decrease} & \textbf{Std. Dev.} \\
+        \midrule
+        Destination Port              & 0.08494 & 0.00117 \\
+        Init\_Win\_bytes\_forward     & 0.00148 & 0.00037 \\
+        Init\_Win\_bytes\_backward    & 0.00043 & 0.00015 \\
+        URG Flag Count                & 0.00035 & 0.00005 \\
+        Bwd Packets/s                 & 0.00033 & 0.00013 \\
+        Total Length of Fwd Packets   & 0.00028 & 0.00015 \\
+        min\_seg\_size\_forward       & 0.00025 & 0.00011 \\
+        Flow Bytes/s                  & 0.00025 & 0.00014 \\
+        Bwd IAT Max                   & 0.00023 & 0.00009 \\
+        Subflow Fwd Packets           & 0.00023 & 0.00009 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\begin{figure}[p]
+    \centering
+    \includegraphics[width=0.85\textwidth]{figures/fig_permutation_importance.png}
+    \caption{Top 10 features by permutation importance, with error bars showing one standard deviation across five repeats.}
+    \label{fig:permutation_importance}
+\end{figure}
+
+Figure~\ref{fig:feature_correlation} shows how correlated the ten impurity-important features are with one another. Most pairs are only weakly related; the strongest (0.49) is between \texttt{Fwd Packet Length Max} and \texttt{Total Length of Fwd Packets}, both describing packet size, unsurprising. Outside \texttt{Destination Port}'s outsized role, the remaining features look reasonably independent rather than redundant restatements of a single signal, a small point in favour of the feature set even given the caveat above.
+
+\begin{figure}[p]
+    \centering
+    \includegraphics[width=0.8\textwidth]{figures/fig_feature_correlation.png}
+    \caption{Correlation among the top 10 features by impurity-based importance.}
+    \label{fig:feature_correlation}
+\end{figure}
+
+\section{RQ2: Comparative Model Performance}
+\label{sec:rq2}
+Table~\ref{tab:model_comparison} lays out how the four supervised classifiers did on the held-out test set. Random Forest leads on both accuracy (99.66\%) and macro F1 (0.9968), with Decision Tree close behind at 99.41\%. SVM and Logistic Regression both cleared 97.8\%, respectable in isolation, but fell noticeably behind on BENIGN specifically, recall of 0.921 and 0.922 against Random Forest's 0.995, meaning both were more prone to flagging genuine benign traffic as an attack.
+
+\begin{table}[h!]
+    \centering
+    \small
+    \caption{Model Performance Comparison on the Held-Out Test Set}
+    \label{tab:model_comparison}
+    \begin{tabular}{lcccc}
+        \toprule
+        \textbf{Model} & \textbf{Accuracy} & \textbf{Macro F1} & \textbf{Train (s)} & \textbf{Latency (ms)} \\
+        \midrule
+        Decision Tree           & 99.41\% & 0.9942 & 1.15  & 0.00027 \\
+        Random Forest           & 99.66\% & 0.9968 & 6.74  & 0.00932 \\
+        Support Vector Machine  & 97.85\% & 0.9782 & 10.34 & 0.21738 \\
+        Logistic Regression     & 98.06\% & 0.9803 & 5.88  & 0.00043 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+These hold-out numbers hold up under five-fold stratified cross-validation on the training set (Table~\ref{tab:cv_results}, Figure~\ref{fig:cv_foldwise}), which gives a spread of results rather than one point estimate. The ranking matches the hold-out ranking, Random Forest, then Decision Tree, then Logistic Regression and SVM within a hair of each other, and every model's fold-to-fold spread is small, at most 0.0023 macro F1 for SVM. The boxplot in Figure~\ref{fig:cv_foldwise} shows none of the four models has a fold that is a clear outlier, which argues against the hold-out result being a lucky split.
+
+\begin{table}[h!]
+    \centering
+    \caption{Five-Fold Stratified Cross-Validation Results (Training Set, Macro F1)}
+    \label{tab:cv_results}
+    \begin{tabular}{lcc}
+        \toprule
+        \textbf{Model} & \textbf{Mean Macro F1} & \textbf{Std. Dev.} \\
+        \midrule
+        Random Forest           & 0.9969 & 0.0007 \\
+        Decision Tree           & 0.9951 & 0.0006 \\
+        Logistic Regression     & 0.9818 & 0.0021 \\
+        Support Vector Machine  & 0.9800 & 0.0023 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=0.85\textwidth]{figures/fig_cv_foldwise.png}
+    \caption{Fold-wise macro F1 distribution across five-fold cross-validation, by model.}
+    \label{fig:cv_foldwise}
+\end{figure}
+
+Accuracy and F1 say only so much about how confidently a model separates classes at every possible threshold, which is what ROC analysis is for. Figure~\ref{fig:roc_curves} shows one-vs-rest ROC curves for Random Forest across all nine classes; the macro-averaged AUC comes out to 0.9999, and every class sits at 0.999 or above (Table~\ref{tab:roc_auc}), including BENIGN at 0.9995, the class that gave Random Forest its lowest precision elsewhere. That gap between a near-perfect AUC and a merely very good precision figure is informative: it suggests the BENIGN/attack boundary is well separated in principle, and the errors Random Forest does make sit near a threshold that could be tuned rather than reflecting a fundamentally blurry boundary.
+
+ROC curves can look optimistic on an imbalanced-ish problem because the false-positive-rate denominator includes every other class combined, so Figure~\ref{fig:pr_curves} adds one-vs-rest precision-recall curves as a stricter second view. The pattern holds: macro-averaged precision across the nine classes is 0.9995, and BENIGN again sits at the bottom, 0.9990, still comfortably high. Reading ROC and precision-recall together gives more confidence that Random Forest's separation of BENIGN from the eight attack classes is real rather than an artefact of one particular metric's definition.
+
+\clearpage
+\begin{figure}[p]
+    \centering
+    \includegraphics[width=0.8\textwidth]{figures/fig_pr_curves.png}
+    \caption{Random Forest one-vs-rest precision-recall curves, with average precision (AP) per class.}
+    \label{fig:pr_curves}
+\end{figure}
+
+Table~\ref{tab:rf_per_class} and Figure~\ref{fig:rf_confusion_matrix} report Random Forest's performance in raw counts; Figure~\ref{fig:rf_confusion_matrix_normalized} gives the same matrix row-normalised, so each cell reads as a recall value within its true class rather than an absolute count, easier to compare across classes of very different size (recall the imbalance in Table~\ref{tab:class_after}). Read this way, the diagonal sits at or above 0.987 for every class, and the largest off-diagonal value, 0.013 of DoS Slowhttptest flows predicted as DoS slowloris, is exactly where Chapter~\ref{chap:background} would predict it: two low-rate DoS variants designed to look similar to each other.
+
+\clearpage
+\begin{figure}[p]
+    \centering
+    \includegraphics[width=0.85\textwidth]{figures/fig_rf_confusion_matrix_normalized.png}
+    \caption{Random Forest confusion matrix, row-normalised so each cell shows recall within the true class.}
+    \label{fig:rf_confusion_matrix_normalized}
+\end{figure}
+
+
+\begin{table}[h!]
+    \centering
+    \caption{Random Forest One-vs-Rest ROC AUC by Class}
+    \label{tab:roc_auc}
+    \begin{tabular}{lc}
+        \toprule
+        \textbf{Class} & \textbf{AUC} \\
+        \midrule
+        FTP-Patator          & 1.0000 \\
+        SSH-Patator          & 1.0000 \\
+        PortScan             & 0.9999 \\
+        DDoS                 & 0.9999 \\
+        DoS GoldenEye        & 0.9999 \\
+        DoS Slowhttptest     & 0.9999 \\
+        DoS Hulk             & 0.9999 \\
+        BENIGN               & 0.9995 \\
+        DoS slowloris        & 0.9994 \\
+        \midrule
+        \textbf{Macro-average} & \textbf{0.9999} \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\begin{figure}[p]
+    \centering
+    \includegraphics[width=0.9\textwidth]{figures/fig_roc_curves.png}
+    \caption{Random Forest one-vs-rest ROC curves, zoomed to the top-left corner where the curves separate.}
+    \label{fig:roc_curves}
+\end{figure}
+
+Table~\ref{tab:rf_per_class} gives Random Forest's full per-class breakdown (the same tables for the other three models are in Appendix~\ref{app:supp}), and Figure~\ref{fig:per_class_f1} lays all four models' per-class F1 side by side. FTP-Patator and PortScan are handled almost perfectly by every model; BENIGN is consistently the hardest class across all four, though Random Forest's 0.990 precision on it is still comfortably the best of the group.
+
+\begin{table}[h!]
+    \centering
+    \caption{Random Forest Performance by Class}
+    \label{tab:rf_per_class}
+    \begin{tabular}{lccc}
+        \toprule
+        \textbf{Class} & \textbf{Precision} & \textbf{Recall} & \textbf{F1-Score} \\
+        \midrule
+        BENIGN              & 0.990 & 0.995 & 0.992 \\
+        DDoS                & 1.000 & 0.997 & 0.999 \\
+        DoS GoldenEye       & 0.996 & 0.998 & 0.997 \\
+        DoS Hulk             & 0.992 & 0.999 & 0.996 \\
+        DoS Slowhttptest     & 0.999 & 0.987 & 0.993 \\
+        DoS slowloris        & 0.994 & 0.998 & 0.996 \\
+        FTP-Patator          & 1.000 & 1.000 & 1.000 \\
+        PortScan             & 1.000 & 0.999 & 1.000 \\
+        SSH-Patator          & 1.000 & 0.998 & 0.999 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\begin{figure}[p]
+    \centering
+    \includegraphics[width=0.9\textwidth]{figures/fig_per_class_f1_comparison.png}
+    \caption{Per-class F1-score across all four classifiers.}
+    \label{fig:per_class_f1}
+\end{figure}
+
+\begin{figure}[p]
+    \centering
+    \includegraphics[width=0.95\textwidth]{figures/fig_rf_confusion_matrix.png}
+    \caption{Confusion matrix for the Random Forest classifier on the held-out test set.}
+    \label{fig:rf_confusion_matrix}
+\end{figure}
+
+For the other three models, the confusion matrix is not reproduced as a figure here; Tables~\ref{tab:dt_per_class}, \ref{tab:svm_per_class}, and \ref{tab:lr_per_class} in Appendix~\ref{app:supp} give the same information in a form arguably more useful for comparison, per-class precision, recall, and F1 side by side, rather than a 9x9 grid of raw counts read row by row. The pattern is consistent across all four models: misclassifications cluster around BENIGN and the two low-rate DoS classes, which lines up with Chapter~\ref{chap:background}'s discussion of why those classes are harder to separate from ordinary traffic. What differs between models is the size of that effect, not its direction. Table~\ref{tab:svm_per_class} shows SVM's BENIGN recall at 0.921, meaning just under 8\% of genuinely benign flows were misclassified as an attack, against Random Forest's 0.995 on the same class (Table~\ref{tab:rf_per_class}); the gap is not that SVM fails to learn BENIGN as a concept, it is that its wider, kernel-smoothed boundary leaves more benign flows close enough to be called wrong, a direct consequence of the bias-variance trade-off in Section~\ref{sec:bias-variance}.
+
+\section{RQ3: Real-Time Detection Latency}
+\label{sec:rq3}
+Table~\ref{tab:model_comparison} gives per-flow inference latency, measured as average prediction time over the full test set. Decision Tree (0.00027 ms/flow) and Logistic Regression (0.00043 ms/flow) are fastest, Random Forest is still comfortably sub-millisecond (0.00932 ms/flow, over 100,000 flows per second), and SVM is roughly three orders of magnitude slower (0.217 ms/flow, around 4,600 flows per second). That gap traces back to the mechanism in Chapter~\ref{chap:background}: a tree-based prediction is a fixed, short sequence of threshold comparisons regardless of training-set size, while a kernel SVM prediction is compared against a stored subset of the training data, so its cost scales with that size in a way a tree's does not. Combined with its lower accuracy relative to Random Forest, this makes SVM the weakest choice of the four for real-time deployment, despite being named explicitly in the original methodology; Random Forest's combination of speed and accuracy answers RQ2 and RQ3 together rather than as separate stories.
+
+Figure~\ref{fig:accuracy_latency_tradeoff} puts accuracy and latency on the same plot, and it makes the trade-off visually obvious in a way the two separate tables do not: Random Forest and Decision Tree sit in the upper-left, high accuracy, low latency, while SVM sits far to the right despite a respectable accuracy, and Logistic Regression sits between the two extremes, fast but a little behind on accuracy.
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=0.85\textwidth]{figures/fig_accuracy_latency_tradeoff.png}
+    \caption{Accuracy vs. per-flow latency trade-off across all four models (latency on a log scale).}
+    \label{fig:accuracy_latency_tradeoff}
+\end{figure}
+
+A single latency number hides how much is fixed per-call overhead versus genuine per-sample cost, which is why Random Forest's latency was also swept across batch sizes (Table~\ref{tab:batch_latency}, Figure~\ref{fig:rf_latency_batchsize}). At batch size one, per-sample cost is dominated by call overhead, over 54 ms; by 1,000 flows that overhead is amortised away to 0.036 ms, falling to 0.011 ms at the full test-set size of 7,947. Random Forest's real-time suitability therefore depends on whether a deployment can score flows in reasonably sized batches; scoring single flows as they arrive is far more expensive per flow than batching even a modest number together.
+
+\begin{table}[h!]
+    \centering
+    \caption{Random Forest Per-Sample Latency Across Batch Sizes}
+    \label{tab:batch_latency}
+    \begin{tabular}{lc}
+        \toprule
+        \textbf{Batch Size} & \textbf{Per-Sample Latency (ms)} \\
+        \midrule
+        1      & 54.327 \\
+        10     & 3.641 \\
+        100    & 0.361 \\
+        1{,}000  & 0.036 \\
+        7{,}947  & 0.011 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=0.8\textwidth]{figures/fig_rf_latency_batchsize.png}
+    \caption{Random Forest per-sample inference latency as a function of batch size (log-log scale).}
+    \label{fig:rf_latency_batchsize}
+\end{figure}
+
+Every latency figure above covers model inference on already-computed flow features only; it excludes packet-capture and feature-extraction cost, a simplification made explicit in Section~\ref{sec:limitations_note}.
+
+\section{RQ4: Challenges, Generalisation, and Unsupervised Detection}
+\label{sec:rq4}
+A test accuracy above 99\% invites an obvious question: is this genuine separability, or has something leaked in from training that makes the test set easier than it should be? Table~\ref{tab:traintest_gap} answers this using the train-test gap from Section~\ref{sec:overfitting-method}. Decision Tree reaches perfect training accuracy, unsurprising for an unconstrained tree, but test accuracy trails by only 0.59 points. Random Forest's gap is smaller still, 0.34 points, despite also hitting 100\% on training data, fitting the variance-reduction argument in Section~\ref{sec:bias-variance}. SVM's gap (0.33 points) and Logistic Regression's (0.26 points) are similarly small, none large enough to suggest the headline numbers are an overfitting artefact rather than real separability, once the leakage from Section~\ref{sec:dedup} has actually been removed.
+
+Table~\ref{tab:traintest_gap} is also the place to be explicit about something that can otherwise look like an inconsistency: SVM's accuracy is reported as three slightly different numbers across this chapter, 97.85\% in Table~\ref{tab:model_comparison}, a cross-validated macro F1 of 0.9800 in Table~\ref{tab:cv_results}, and 98.18\% here. These are not three measurements of the same quantity that happen to disagree; they are three different quantities. The 97.85\% figure is test accuracy on the held-out 7,947-flow split (Section~\ref{sec:reproducibility}), data the model never trained on. The 0.9800 figure is not accuracy at all but macro F1, computed from five-fold cross-validation on the training set, a distribution of five held-out folds rather than one fixed split. The 98.18\% figure is training accuracy, how the fitted model scores on the data it was fit to, which is expected to sit at or above the other two since a model is optimised directly on training data and only indirectly, through generalisation, on anything else. The same pattern, train accuracy slightly above cross-validated performance, which sits close to test accuracy, holds for every model in Table~\ref{tab:traintest_gap}, and is itself a useful diagnostic: a large gap between train and the other two would flag overfitting, while all three landing within a point of each other is evidence the reported accuracy is not an artefact of which numbers happened to get measured.
+
+\begin{table}[h!]
+    \centering
+    \small
+    \caption{Train-Test Accuracy Gap as an Overfitting Check}
+    \label{tab:traintest_gap}
+    \begin{tabular}{lccc}
+        \toprule
+        \textbf{Model} & \textbf{Train Accuracy} & \textbf{Test Accuracy} & \textbf{Gap} \\
+        \midrule
+        Decision Tree        & 100.00\% & 99.41\% & 0.59 pts \\
+        Random Forest        & 100.00\% & 99.66\% & 0.34 pts \\
+        Support Vector Machine & 98.18\% & 97.85\% & 0.33 pts \\
+        Logistic Regression  & 98.32\%  & 98.06\% & 0.26 pts \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+Figure~\ref{fig:learning_curve} adds a second, independent line of evidence: a learning curve for Random Forest as its training set grows from 20\% to 100\% of what was available. Training macro F1 sits at its ceiling throughout, which is expected, but validation macro F1 climbs steadily too, from 0.9930 at the smallest size to 0.9969 at full size, with no sign of plateauing early or of validation performance falling away from training performance as more data is added. A model that had simply memorised a small training set would not keep improving on held-out folds as more, different data is added, so this trend argues against overfitting rather than for it.
+
+\begin{figure}[p]
+    \centering
+    \includegraphics[width=0.85\textwidth]{figures/fig_learning_curve.png}
+    \caption{Learning curve for Random Forest: training and validation macro F1 as a function of training set size (three-fold cross-validation at each size).}
+    \label{fig:learning_curve}
+\end{figure}
+
+Separately from the generalisation question, the Isolation Forest, trained on benign traffic only, was tested on binary anomaly detection: flag a flow as anomalous, or not. It reached high precision on the anomalous class, 0.978, but only moderate recall, 0.464, meaning it was usually right when it did flag something, but missed well over half the actual attacks in the test set. Figure~\ref{fig:iso_confusion_matrix} shows the corresponding confusion matrix, where the imbalance between missed attacks and false alarms behind this precision/recall pair is visible directly. Table~\ref{tab:iso_vs_rf} sets this next to Random Forest collapsed to the same binary task, which reaches both higher precision (0.999) and far higher recall (0.999).
+
+\begin{table}[h!]
+    \centering
+    \small
+    \caption{Supervised (Random Forest) vs. Unsupervised (Isolation Forest) Binary Anomaly Detection (Anomalous Class)}
+    \label{tab:iso_vs_rf}
+    \begin{tabular}{lccc}
+        \toprule
+        \textbf{Model} & \textbf{Precision} & \textbf{Recall} & \textbf{F1} \\
+        \midrule
+        Isolation Forest (unsupervised) & 0.978 & 0.464 & 0.629 \\
+        Random Forest (supervised)      & 0.999 & 0.999 & 0.999 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=0.62\textwidth]{figures/fig_iso_confusion_matrix.png}
+    \caption{Confusion matrix for Isolation Forest binary anomaly detection.}
+    \label{fig:iso_confusion_matrix}
+\end{figure}
+
+This gap is expected rather than a mark against the unsupervised approach: Random Forest had labelled examples for every attack type it was tested on, while Isolation Forest had none at all and had to infer anomalies purely from benign traffic statistics. Read as a trade-off rather than a leaderboard, supervised classification wins when labelled data already exists, while unsupervised detection, weaker recall notwithstanding, is the only approach here that could in principle catch an attack type absent from the training labels altogether, arguably the more realistic threat model for a genuinely new attack.
+
+\subsection{Destination Port Ablation}
+\label{sec:port-ablation}
+Section~\ref{sec:feature_importance} flagged \texttt{Destination Port}'s outsized importance as a property of this dataset rather than a universal signal, and Section~\ref{sec:limitations_note} repeats the same caveat. To check how much the reported accuracy actually depends on this one feature, Random Forest was retrained on the identical training/test split with \texttt{Destination Port} removed entirely, leaving the other 77 flow features unchanged. Table~\ref{tab:port_ablation} shows the result: removing \texttt{Destination Port} costs only 0.16 accuracy points (99.66\% to 99.50\%) and 0.0018 macro F1. With the feature removed, the top-ranked features by impurity-based importance shift to backward packet rate, forward packet-length statistics, and flow inter-arrival timing, features tied to how an attack behaves rather than which port it happened to target in this particular capture. This does not remove the caveat about \texttt{Destination Port}'s dominance being dataset-specific, since the ranking, not just the accuracy, still changes without it; it does show the headline results in this chapter are not solely an artefact of that one feature.
+
+\begin{table}[h!]
+    \centering
+    \caption{Random Forest Accuracy With and Without Destination Port}
+    \label{tab:port_ablation}
+    \begin{tabular}{lcc}
+        \toprule
+        \textbf{Configuration} & \textbf{Accuracy} & \textbf{Macro F1} \\
+        \midrule
+        With Destination Port    & 99.66\% & 0.9968 \\
+        Without Destination Port & 99.50\% & 0.9950 \\
+        \midrule
+        Difference               & $-$0.16 pts & $-$0.0018 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\section{Cross-Question Synthesis}
+The four research questions build on each other. RQ1's answer, that destination port, timing, and packet-size statistics carry most of the discriminative signal, is what lets the RQ2 classifiers reach such high accuracy in the first place. RQ4's checks confirm that accuracy is genuine rather than an artefact, but only once the leakage fix from Section~\ref{sec:dedup} is applied. RQ3's latency results decide which RQ2-competitive model is actually usable, favouring Random Forest and Decision Tree over SVM despite all three being close on accuracy: RQ1 explains why detection works, RQ2 says which model does it best, RQ4 checks whether that answer can be trusted, and RQ3 decides whether it is deployable.
+
+\section{Discussion in Relation to Prior Work}
+Random Forest's result here, 99.66\% hold-out accuracy and 0.9969 cross-validated macro F1, fits the pattern \citet{buczak2016survey} describe, where ensemble tree methods tend to be among the strongest classical performers for this task. The reliance on \texttt{Destination Port} independently confirms, on a separately sampled and cleaned subset, the concern \citet{engelen2021troubleshooting} raised about CIC-IDS2017, this thesis's own preprocessing differs from theirs, and the caveat still holds under both importance methods used here. Finally, the latency benchmarking in Section~\ref{sec:rq3} addresses the gap identified in Section~\ref{sec:rq3-lit}: even where accuracy agrees with earlier reports, this thesis can make a claim a pure accuracy table cannot, that Random Forest and Decision Tree are near-real-time-capable while SVM, despite comparable accuracy, is not.
+
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% Chapter 6: Conclusions
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\chapter{Conclusions} \label{chap:conc}
+
+\section{Conclusions}
+This thesis asked whether flow-level machine learning can tell normal from malicious network traffic, which algorithm does that best, whether the result is fast enough to matter in practice, and what goes wrong applying these methods to telecom-relevant network security. Working from a cleaned, balanced, deduplicated subset of CIC-IDS2017, four supervised classifiers and one unsupervised detector were trained and evaluated under one methodology, then checked again with cross-validation, permutation importance, a train-test gap, ROC analysis, and a learning curve.
+
+Random Forest came out on top on every axis: 99.66\% hold-out accuracy, 99.69\% cross-validated macro F1, and sub-millisecond latency, the combination Chapter~\ref{chap:res} argues makes it the practical choice here. Decision Tree trailed only slightly while costing less to train and run. SVM, despite being named explicitly in the original methodology, turned out less accurate and roughly three orders of magnitude slower than either tree-based model, a real strike against it for real-time use whatever its accuracy in isolation. Isolation Forest confirmed label-free detection works, at a real recall cost relative to supervised classification.
+
+One finding matters as much as any accuracy figure here: the pipeline, in its first form, contained a data-leakage flaw, duplicate flow records left unremoved before the split, that would have inflated every accuracy number if it had gone unnoticed. Fixing it before the split, then re-verifying with cross-validation, permutation importance, and an overfitting check, was what made the results in Chapter~\ref{chap:res} worth reporting, and is offered here as a specific warning for anyone building a pipeline on this dataset family.
+
+\section{Limitations}
+\label{sec:limitations_note}
+These findings should be read with their limitations attached. CIC-IDS2017 is an enterprise-LAN-style capture, not a telecom-core one; it has no SS7, GTP, Diameter, or RAN signalling traffic in it, and is used here as an explicit stand-in for general IP-layer traffic on the argument that telecom operators also carry substantial IP traffic with broadly similar flow-level statistics. That substitution is stated plainly rather than assumed away, and the results should be read as evidence about flow-based intrusion detection in general, not as validated specifically against telecom-core traffic. \texttt{Destination Port}'s dominance in both importance analyses (Section~\ref{sec:feature_importance}) is a documented property of this particular dataset and may not hold on a network where attacks are not concentrated on a small set of fixed ports. Every latency figure reported covers model prediction only, not the packet capture and feature extraction a real deployment would also need to budget for. And while cross-validation, ROC analysis, the train-test gap, and the learning curve all point the same direction, toward genuine rather than illusory accuracy, none of them substitutes for testing on genuinely new, temporally later traffic, which a static benchmark like this one simply cannot provide.
+
+\section{Practical Deployment Considerations}
+Turning these results into something deployable raises questions accuracy and latency numbers alone cannot answer. Traffic patterns and attacker tooling both change over time, so a model trained once on a 2017 capture cannot be expected to stay accurate indefinitely; a real deployment would need a retraining and monitoring pipeline built in from the start, not a model shipped once and left alone. The sub-millisecond latency measured here for Random Forest and Decision Tree suits inline classification at the rate a single vantage point would see, but a full telecom deployment would need to check that against the aggregate flow rate of an actual core or edge element, and separately budget for the feature-extraction step this thesis's latency figures exclude. Given that even the best model here still makes some errors (Table~\ref{tab:rf_per_class}), a production system would be better paired with human-reviewed alerting for lower-confidence predictions than left to fully automated blocking, particularly around the BENIGN/attack boundary where a wrong call carries the most direct operational cost.
+
+\section{Ethical and Legal Considerations}
+\label{sec:ethics}
+Working from flow-level features rather than packet payloads is a real privacy advantage, no deep packet inspection is required, but flow metadata, addresses, ports, and timing still says a fair amount about subscriber behaviour on its own. Deploying a system like this in a telecom setting would put it inside data-protection regulation such as the GDPR, which would require that the flow data collected for detection be proportionate, limited to its stated purpose, and properly access-controlled. There is also a fairness dimension: a false positive, benign traffic wrongly flagged as an attack, carries a real operational cost if it results in a legitimate subscriber being throttled or blocked, and that cost is not distributed evenly if some kinds of traffic are more likely to be misclassified than others; the per-class results in Table~\ref{tab:rf_per_class} are worth reading with that in mind, not only as a single aggregate figure.
+
+\section{Future Works}
+\label{sec:future_works}
+Several extensions follow from what this thesis found and did not find. Testing these conclusions against a telecom-native capture such as 5G-NIDD \citep{samarakoon20225gnidd} would directly answer whether they transfer from an enterprise-LAN-style dataset to genuine telecom traffic. Reducing dependence on \texttt{Destination Port}, through feature ablation or training on traffic with randomised ports, would test whether the accuracy reported here reflects a signal that actually generalises. Extending the latency measurement to include live packet capture, not inference alone, would give a fuller picture of true end-to-end feasibility. SVM's hyperparameters were left at their defaults, and tuning them might close some of its gap to Random Forest, though its inference-time disadvantage would likely persist regardless. Finally, improving the unsupervised detector's recall, through ensembles or semi-supervised approaches, would help close the gap found here between supervised and unsupervised detection, and a direct comparison against deep-learning architectures, deliberately left out of this thesis's scope (Section~\ref{sec:scope}), would clarify whether their reported gains elsewhere are worth their added latency cost.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% Appendix
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\appendix
+\chapter{Supplementary Material} \label{app:supp}
+
+\section{Complete Flow-Feature List}
+Table~\ref{tab:full_feature_list} lists all 78 flow-level features used as model inputs throughout this thesis, computed by CICFlowMeter from the raw CIC-IDS2017 captures.
+
+\begin{table}[h!]
+    \centering
+    \caption{Complete List of the 78 Flow Features}
+    \label{tab:full_feature_list}
+    \small
+    \begin{tabular}{ll}
+        \toprule
+        \textbf{Feature} & \textbf{Feature} \\
+        \midrule
+        Destination Port & Flow Duration \\
+        Total Fwd Packets & Total Backward Packets \\
+        Total Length of Fwd Packets & Total Length of Bwd Packets \\
+        Fwd Packet Length Max & Fwd Packet Length Min \\
+        Fwd Packet Length Mean & Fwd Packet Length Std \\
+        Bwd Packet Length Max & Bwd Packet Length Min \\
+        Bwd Packet Length Mean & Bwd Packet Length Std \\
+        Flow Bytes/s & Flow Packets/s \\
+        Flow IAT Mean & Flow IAT Std \\
+        Flow IAT Max & Flow IAT Min \\
+        Fwd IAT Total & Fwd IAT Mean \\
+        Fwd IAT Std & Fwd IAT Max \\
+        Fwd IAT Min & Bwd IAT Total \\
+        Bwd IAT Mean & Bwd IAT Std \\
+        Bwd IAT Max & Bwd IAT Min \\
+        Fwd PSH Flags & Bwd PSH Flags \\
+        Fwd URG Flags & Bwd URG Flags \\
+        Fwd Header Length & Bwd Header Length \\
+        Fwd Packets/s & Bwd Packets/s \\
+        Min Packet Length & Max Packet Length \\
+        Packet Length Mean & Packet Length Std \\
+        Packet Length Variance & FIN Flag Count \\
+        SYN Flag Count & RST Flag Count \\
+        PSH Flag Count & ACK Flag Count \\
+        URG Flag Count & CWE Flag Count \\
+        ECE Flag Count & Down/Up Ratio \\
+        Average Packet Size & Avg Fwd Segment Size \\
+        Avg Bwd Segment Size & Fwd Header Length.1 \\
+        Fwd Avg Bytes/Bulk & Fwd Avg Packets/Bulk \\
+        Fwd Avg Bulk Rate & Bwd Avg Bytes/Bulk \\
+        Bwd Avg Packets/Bulk & Bwd Avg Bulk Rate \\
+        Subflow Fwd Packets & Subflow Fwd Bytes \\
+        Subflow Bwd Packets & Subflow Bwd Bytes \\
+        Init\_Win\_bytes\_forward & Init\_Win\_bytes\_backward \\
+        act\_data\_pkt\_fwd & min\_seg\_size\_forward \\
+        Active Mean & Active Std \\
+        Active Max & Active Min \\
+        Idle Mean & Idle Std \\
+        Idle Max & Idle Min \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\section{Per-Class Reports for the Remaining Classifiers}
+Tables~\ref{tab:dt_per_class}, \ref{tab:svm_per_class}, and \ref{tab:lr_per_class} give per-class precision, recall, and F1-score for Decision Tree, Support Vector Machine, and Logistic Regression, complementing the Random Forest table (Table~\ref{tab:rf_per_class}) in Chapter~\ref{chap:res}.
+
+\begin{table}[h!]
+    \centering
+    \caption{Decision Tree Performance by Class}
+    \label{tab:dt_per_class}
+    \begin{tabular}{lccc}
+        \toprule
+        \textbf{Class} & \textbf{Precision} & \textbf{Recall} & \textbf{F1-Score} \\
+        \midrule
+        BENIGN              & 0.993 & 0.984 & 0.988 \\
+        DDoS                & 0.998 & 0.998 & 0.998 \\
+        DoS GoldenEye       & 0.991 & 0.998 & 0.995 \\
+        DoS Hulk             & 0.987 & 0.994 & 0.990 \\
+        DoS Slowhttptest     & 0.996 & 0.984 & 0.990 \\
+        DoS slowloris        & 0.987 & 0.997 & 0.992 \\
+        FTP-Patator          & 1.000 & 1.000 & 1.000 \\
+        PortScan             & 0.999 & 0.998 & 0.999 \\
+        SSH-Patator          & 0.996 & 0.996 & 0.996 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\begin{table}[h!]
+    \centering
+    \caption{Support Vector Machine Performance by Class}
+    \label{tab:svm_per_class}
+    \begin{tabular}{lccc}
+        \toprule
+        \textbf{Class} & \textbf{Precision} & \textbf{Recall} & \textbf{F1-Score} \\
+        \midrule
+        BENIGN              & 0.974 & 0.921 & 0.947 \\
+        DDoS                & 0.970 & 0.996 & 0.983 \\
+        DoS GoldenEye       & 0.990 & 0.976 & 0.983 \\
+        DoS Hulk             & 0.949 & 0.992 & 0.970 \\
+        DoS Slowhttptest     & 0.984 & 0.987 & 0.986 \\
+        DoS slowloris        & 0.982 & 0.981 & 0.981 \\
+        FTP-Patator          & 0.994 & 0.991 & 0.992 \\
+        PortScan             & 0.996 & 0.989 & 0.992 \\
+        SSH-Patator          & 0.959 & 0.980 & 0.970 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\begin{table}[h!]
+    \centering
+    \caption{Logistic Regression Performance by Class}
+    \label{tab:lr_per_class}
+    \begin{tabular}{lccc}
+        \toprule
+        \textbf{Class} & \textbf{Precision} & \textbf{Recall} & \textbf{F1-Score} \\
+        \midrule
+        BENIGN              & 0.989 & 0.922 & 0.954 \\
+        DDoS                & 0.979 & 0.996 & 0.988 \\
+        DoS GoldenEye       & 0.985 & 0.984 & 0.985 \\
+        DoS Hulk             & 0.961 & 0.996 & 0.978 \\
+        DoS Slowhttptest     & 0.978 & 0.977 & 0.977 \\
+        DoS slowloris        & 0.977 & 0.984 & 0.980 \\
+        FTP-Patator          & 0.988 & 0.995 & 0.992 \\
+        PortScan             & 0.996 & 0.998 & 0.997 \\
+        SSH-Patator          & 0.964 & 0.980 & 0.972 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\section{Raw Classification Reports}
+For completeness and independent verification, this section reproduces the raw scikit-learn \texttt{classification\_report} output for all four supervised classifiers on the held-out test set, underlying the summarised tables in Chapter~\ref{chap:res} and Appendix~\ref{app:supp}.
+
+\begin{verbatim}
+Decision Tree
+                  precision    recall  f1-score   support
+
+          BENIGN       0.99      0.98      0.99       988
+            DDoS       1.00      1.00      1.00      1000
+   DoS GoldenEye       0.99      1.00      0.99      1000
+        DoS Hulk       0.99      0.99      0.99       785
+DoS Slowhttptest       1.00      0.98      0.99       952
+   DoS slowloris       0.99      1.00      0.99       930
+     FTP-Patator       1.00      1.00      1.00       769
+        PortScan       1.00      1.00      1.00       970
+     SSH-Patator       1.00      1.00      1.00       553
+
+        accuracy                           0.99      7947
+       macro avg       0.99      0.99      0.99      7947
+    weighted avg       0.99      0.99      0.99      7947
+\end{verbatim}
+
+\begin{verbatim}
+Random Forest
+                  precision    recall  f1-score   support
+
+          BENIGN       0.99      0.99      0.99       988
+            DDoS       1.00      1.00      1.00      1000
+   DoS GoldenEye       1.00      1.00      1.00      1000
+        DoS Hulk       0.99      1.00      1.00       785
+DoS Slowhttptest       1.00      0.99      0.99       952
+   DoS slowloris       0.99      1.00      1.00       930
+     FTP-Patator       1.00      1.00      1.00       769
+        PortScan       1.00      1.00      1.00       970
+     SSH-Patator       1.00      1.00      1.00       553
+
+        accuracy                           1.00      7947
+       macro avg       1.00      1.00      1.00      7947
+    weighted avg       1.00      1.00      1.00      7947
+\end{verbatim}
+
+\begin{verbatim}
+Support Vector Machine
+                  precision    recall  f1-score   support
+
+          BENIGN       0.97      0.92      0.95       988
+            DDoS       0.97      1.00      0.98      1000
+   DoS GoldenEye       0.99      0.98      0.98      1000
+        DoS Hulk       0.95      0.99      0.97       785
+DoS Slowhttptest       0.98      0.99      0.99       952
+   DoS slowloris       0.98      0.98      0.98       930
+     FTP-Patator       0.99      0.99      0.99       769
+        PortScan       1.00      0.99      0.99       970
+     SSH-Patator       0.96      0.98      0.97       553
+
+        accuracy                           0.98      7947
+       macro avg       0.98      0.98      0.98      7947
+    weighted avg       0.98      0.98      0.98      7947
+\end{verbatim}
+
+\begin{verbatim}
+Logistic Regression
+                  precision    recall  f1-score   support
+
+          BENIGN       0.99      0.92      0.95       988
+            DDoS       0.98      1.00      0.99      1000
+   DoS GoldenEye       0.98      0.98      0.98      1000
+        DoS Hulk       0.96      1.00      0.98       785
+DoS Slowhttptest       0.98      0.98      0.98       952
+   DoS slowloris       0.98      0.98      0.98       930
+     FTP-Patator       0.99      0.99      0.99       769
+        PortScan       1.00      1.00      1.00       970
+     SSH-Patator       0.96      0.98      0.97       553
+
+        accuracy                           0.98      7947
+       macro avg       0.98      0.98      0.98      7947
+    weighted avg       0.98      0.98      0.98      7947
+\end{verbatim}
+
+\section{Reproducibility Artifacts}
+This section summarises the reproducibility-relevant details already introduced in Section~\ref{sec:reproducibility}. Random seed: 42, applied to class balancing, the train/test split, model initialisation, and cross-validation fold assignment. Software: Python 3.11, pandas, scikit-learn 1.7, matplotlib and seaborn. Dataset lineage: 5,000 flows per class before cleaning (45,000 records), 44,975 after removing infinite and missing values, 39,731 after removing 5,244 duplicate flow records, split 80/20 (31,784 train, 7,947 test) with stratification on class label. These figures, together with the hyperparameters in Table~\ref{tab:hyperparams}, should be sufficient to regenerate every table and figure in Chapter~\ref{chap:res} from the canonical cleaned dataset.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% Bibliography
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\clearpage
+\bibliography{ref} % Provide ref.bib in the same folder
+
+\end{document}
